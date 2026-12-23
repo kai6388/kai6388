@@ -71,3 +71,34 @@ jobs:
           name: YouTubeMP3-windows
           path: youtube-mp3/dist/YouTubeMP3.exe
           if-no-files-found: error
+
+  # Actions 아티팩트는 GitHub 로그인이 필요하므로, 로그인 없이 받을 수 있게 릴리스에 올린다
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: youtube-mp3
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: YouTubeMP3-windows
+      - name: Publish release
+        run: |
+          notes="YouTubeMP3.exe를 받아 실행하세요. (빌드 커밋: $GITHUB_SHA)
+
+          포함된 ffmpeg의 소스와 라이선스: https://ffmpeg.org"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" YouTubeMP3.exe --clobber
+            gh release edit "$TAG" --notes "$notes"
+          else
+            gh release create "$TAG" YouTubeMP3.exe --title "유튜브 MP3 다운로더" --notes "$notes"
+          fi
+      - name: Check download without login
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors -o public.exe "https://github.com/$GH_REPO/releases/download/$TAG/YouTubeMP3.exe"
+          cmp YouTubeMP3.exe public.exe
