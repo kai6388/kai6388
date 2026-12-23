@@ -15,10 +15,10 @@ from yt_dlp.utils import DownloadError
 OUTPUT_DIR = Path(__file__).resolve().parent / "downloads"
 
 
-def download_mp3(url: str) -> Path:
+def download_mp3(url: str, output_dir: Path = OUTPUT_DIR, **extra_options) -> Path:
     options = {
         "format": "bestaudio/best",
-        "outtmpl": str(OUTPUT_DIR / "%(title).150B [%(id)s].%(ext)s"),
+        "outtmpl": str(output_dir / "%(title).150B [%(id)s].%(ext)s"),
         "noplaylist": True,  # 재생목록이 포함된 링크여도 해당 영상만 받는다
         "js_runtimes": {"deno": {}, "node": {}},
         "postprocessors": [
@@ -28,6 +28,7 @@ def download_mp3(url: str) -> Path:
                 "preferredquality": "192",
             }
         ],
+        **extra_options,
     }
     with YoutubeDL(options) as ydl:
         info = ydl.extract_info(url, download=True)

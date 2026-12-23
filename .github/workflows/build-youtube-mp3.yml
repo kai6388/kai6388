@@ -1,0 +1,73 @@
+name: Build YouTube MP3 exe
+
+on:
+  push:
+    paths:
+      - "youtube-mp3/**"
+      - ".github/workflows/build-youtube-mp3.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: youtube-mp3
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements-build.txt
+
+      - name: Build exe
+        run: |
+          $deno = python -c "import deno; print(deno.find_deno_bin())"
+          pyinstaller --noconfirm --onefile --windowed --name YouTubeMP3 --add-binary "${deno};." youtube_mp3_gui.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-Item dist/YouTubeMP3.exe | Select-Object Name, Length
+
+      - name: Check window opens
+        run: |
+          Start-Process dist/YouTubeMP3.exe
+          $title = $null
+          for ($i = 0; $i -lt 60 -and -not $title; $i++) {
+            Start-Sleep 1
+            $title = (Get-Process YouTubeMP3 -ErrorAction SilentlyContinue).MainWindowTitle | Where-Object { $_ }
+          }
+          Stop-Process -Name YouTubeMP3 -Force -ErrorAction SilentlyContinue
+          "Window title: $title"
+          if ($title -notlike "*MP3*" -or $title -like "*exception*") { exit 1 }
+
+      - name: Check download and MP3 conversion
+        run: |
+          $ffmpeg = python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"
+          New-Item -ItemType Directory srv | Out-Null
+          & $ffmpeg -loglevel error -f lavfi -i testsrc=d=3 -f lavfi -i sine=d=3 -shortest srv/sample.mp4
+          $server = Start-Process python -ArgumentList "-m http.server 8765 --bind 127.0.0.1 -d srv" -PassThru
+          Start-Sleep 3
+          $p = Start-Process dist/YouTubeMP3.exe -ArgumentList "--check http://127.0.0.1:8765/sample.mp4 out-local" -Wait -PassThru
+          Stop-Process $server
+          Get-Content out-local/check.log -Encoding utf8
+          if ($p.ExitCode) { exit 1 }
+          Get-Item out-local/*.mp3 -ErrorAction Stop
+
+      # 유튜브가 GitHub 서버를 봇으로 차단할 수 있어 실패해도 빌드는 유지한다
+      - name: Check real YouTube link
+        continue-on-error: true
+        run: |
+          $p = Start-Process dist/YouTubeMP3.exe -ArgumentList "--check https://www.youtube.com/watch?v=jNQXAC9IVRw out-youtube" -Wait -PassThru
+          Get-Content out-youtube/check.log -Encoding utf8
+          if ($p.ExitCode) { exit 1 }
+          Get-Item out-youtube/*.mp3 -ErrorAction Stop
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YouTubeMP3-windows
+          path: youtube-mp3/dist/YouTubeMP3.exe
+          if-no-files-found: error
