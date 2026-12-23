@@ -1,0 +1,112 @@
+name: Build YouTube MP3 exe
+
+on:
+  push:
+    paths:
+      - "youtube-mp3/**"
+      - ".github/workflows/build-youtube-mp3.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: youtube-mp3
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements-build.txt
+
+      - name: Build exe
+        run: |
+          Invoke-WebRequest https://github.com/quickjs-ng/quickjs/releases/download/v0.18.0/qjs-windows-x86_64.exe -OutFile qjs.exe
+          if ((Get-FileHash qjs.exe).Hash -ne "ff03398d74ea6e6bd3a8e58058f7003225abcac229d7d57775b7aaae812a49c7") { throw "qjs.exe hash mismatch" }
+          # yt-dlp의 선택 의존성 중 이 프로그램이 쓰지 않는 것은 뺀다
+          $exclude = "Cryptodome", "brotli", "mutagen", "websockets", "sqlite3" | ForEach-Object { "--exclude-module", $_ }
+          pyinstaller --noconfirm --onefile --windowed --name YouTubeMP3 --add-binary "qjs.exe;." @exclude youtube_mp3_gui.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-Item dist/YouTubeMP3.exe | Select-Object Name, Length
+
+      - name: Check window opens
+        run: |
+          Start-Process dist/YouTubeMP3.exe
+          $title = $null
+          for ($i = 0; $i -lt 60 -and -not $title; $i++) {
+            Start-Sleep 1
+            $title = (Get-Process YouTubeMP3 -ErrorAction SilentlyContinue).MainWindowTitle | Where-Object { $_ }
+          }
+          Stop-Process -Name YouTubeMP3 -Force -ErrorAction SilentlyContinue
+          "Window title: $title"
+          if ($title -notlike "*MP3*" -or $title -like "*exception*") { exit 1 }
+
+      - name: Check MP3 and MP4 download
+        run: |
+          $ffmpeg = python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"
+          New-Item -ItemType Directory srv | Out-Null
+          & $ffmpeg -loglevel error -f lavfi -i testsrc=d=3 -f lavfi -i sine=d=3 -shortest srv/sample.mp4
+          $server = Start-Process python -ArgumentList "-m http.server 8765 --bind 127.0.0.1 -d srv" -PassThru
+          Start-Sleep 3
+          & $ffmpeg -loglevel error -i srv/sample.mp4 -c:v libvpx-vp9 -c:a libopus srv/webm.webm
+          $failed = $false
+          foreach ($case in @("mp3", "sample.mp4"), @("mp4", "webm.webm")) {
+            $out = "out-local-" + $case[0]
+            $p = Start-Process dist/YouTubeMP3.exe -ArgumentList "--check $($case[0]) http://127.0.0.1:8765/$($case[1]) $out" -Wait -PassThru
+            Get-Content $out/check.log -Encoding utf8
+            if ($p.ExitCode -or -not (Get-Item "$out/*.$($case[0])" -ErrorAction SilentlyContinue)) { $failed = $true }
+          }
+          Stop-Process $server
+          if ($failed) { exit 1 }
+
+      # 유튜브가 GitHub 서버를 봇으로 차단할 수 있어 실패해도 빌드는 유지한다
+      - name: Check real YouTube link
+        continue-on-error: true
+        run: |
+          $p = Start-Process dist/YouTubeMP3.exe -ArgumentList "--check mp4 https://www.youtube.com/watch?v=jNQXAC9IVRw out-youtube" -Wait -PassThru
+          Get-Content out-youtube/check.log -Encoding utf8
+          if ($p.ExitCode) { exit 1 }
+          Get-Item out-youtube/*.mp4 -ErrorAction Stop
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YouTubeMP3-windows
+          path: youtube-mp3/dist/YouTubeMP3.exe
+          if-no-files-found: error
+
+  # Actions 아티팩트는 GitHub 로그인이 필요하므로, 로그인 없이 받을 수 있게 릴리스에 올린다
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: youtube-mp3
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: YouTubeMP3-windows
+      - name: Publish release
+        run: |
+          notes="YouTubeMP3.exe를 받아 실행하세요. (빌드 커밋: $GITHUB_SHA)
+
+          포함된 ffmpeg의 소스와 라이선스: https://ffmpeg.org"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" YouTubeMP3.exe --clobber
+            gh release edit "$TAG" --title "유튜브 MP3/MP4 다운로더" --notes "$notes"
+          else
+            gh release create "$TAG" YouTubeMP3.exe --title "유튜브 MP3/MP4 다운로더" --notes "$notes"
+          fi
+      - name: Check download without login
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors -o public.exe "https://github.com/$GH_REPO/releases/download/$TAG/YouTubeMP3.exe"
+          cmp YouTubeMP3.exe public.exe
